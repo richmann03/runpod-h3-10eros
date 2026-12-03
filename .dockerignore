@@ -1,0 +1,13 @@
+.git
+.github
+.gitignore
+.env
+__pycache__/
+*.pyc
+*.pyo
+*.mp4
+*.png
+*.jpg
+*.webp
+*.log
+README.md
