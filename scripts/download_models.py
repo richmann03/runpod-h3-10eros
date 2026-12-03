@@ -21,8 +21,22 @@ HF_XET_DIR = HF_CACHE_DIR / "xet"
 TMP_WORK_DIR = WORKSPACE / ".tmp"
 STATUS_FILE = Path(os.environ.get("DOWNLOAD_STATUS_FILE", "/tmp/download_status.json"))
 
-DEFAULT_MODEL_FILE = "10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors"
-MODEL_FILE = os.environ.get("MODEL_FILE", DEFAULT_MODEL_FILE).strip() or DEFAULT_MODEL_FILE
+DEFAULT_REF2VA_MODEL_FILE = "10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors"
+DEFAULT_HYBRID_MODEL_FILE = "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors"
+
+KNOWN_SIZES: dict[str, int] = {
+    "10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors": 20197375632,
+    "10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix.safetensors": 40222934056,
+    "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors": 22893198448,
+    "10Eros_Max_8stepTurbo_v1.0_hybrid.safetensors": 40222982712,
+    "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors": 15687142551,
+    "minimax_h3_video_vae_fp16.safetensors": 5207808496,
+    "minimax_h3_audio_vae_fp32.safetensors": 605254808,
+}
+
+
+def _is_on(val: str | None) -> bool:
+    return (val or "").strip().lower() in ("true", "1", "yes")
 
 
 @dataclass
@@ -43,37 +57,63 @@ class AssetSpec:
 
 
 def build_assets() -> list[AssetSpec]:
-    model_size = 20197375632 if MODEL_FILE == DEFAULT_MODEL_FILE else 20000000000
-    return [
-        AssetSpec(
-            name=MODEL_FILE,
-            repo="TenStrip/10Eros-Max",
-            remote_path=MODEL_FILE,
-            dest_rel=f"diffusion_models/{MODEL_FILE}",
-            expected_bytes=model_size,
-        ),
-        AssetSpec(
-            name="qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-            repo="Comfy-Org/MiniMax-H3",
-            remote_path="text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-            dest_rel="text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
-            expected_bytes=15687142551,
-        ),
-        AssetSpec(
-            name="minimax_h3_video_vae_fp16.safetensors",
-            repo="Comfy-Org/MiniMax-H3",
-            remote_path="vae/minimax_h3_video_vae_fp16.safetensors",
-            dest_rel="vae/minimax_h3_video_vae_fp16.safetensors",
-            expected_bytes=5207808496,
-        ),
-        AssetSpec(
-            name="minimax_h3_audio_vae_fp32.safetensors",
-            repo="Comfy-Org/MiniMax-H3",
-            remote_path="vae/minimax_h3_audio_vae_fp32.safetensors",
-            dest_rel="vae/minimax_h3_audio_vae_fp32.safetensors",
-            expected_bytes=605254808,
-        ),
-    ]
+    variant = (os.environ.get("MODEL_VARIANT", "both") or "both").strip().lower()
+    if variant not in ("both", "hybrid", "ref2va"):
+        variant = "both"
+    download_hybrid = _is_on(os.environ.get("DOWNLOAD_HYBRID"))
+    ref2va_file = (
+        os.environ.get("REF2VA_MODEL_FILE")
+        or os.environ.get("MODEL_FILE")
+        or DEFAULT_REF2VA_MODEL_FILE
+    ).strip() or DEFAULT_REF2VA_MODEL_FILE
+    hybrid_file = (
+        os.environ.get("HYBRID_MODEL_FILE") or DEFAULT_HYBRID_MODEL_FILE
+    ).strip() or DEFAULT_HYBRID_MODEL_FILE
+
+    selected_diffusion: list[str] = []
+    if variant in ("both", "hybrid") or download_hybrid:
+        selected_diffusion.append(hybrid_file)
+    if variant in ("both", "ref2va") and ref2va_file not in selected_diffusion:
+        selected_diffusion.append(ref2va_file)
+
+    assets: list[AssetSpec] = []
+    for fname in selected_diffusion:
+        assets.append(
+            AssetSpec(
+                name=fname,
+                repo="TenStrip/10Eros-Max",
+                remote_path=fname,
+                dest_rel=f"diffusion_models/{fname}",
+                expected_bytes=KNOWN_SIZES.get(fname, 20_000_000_000),
+            )
+        )
+
+    assets.extend(
+        [
+            AssetSpec(
+                name="qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+                repo="Comfy-Org/MiniMax-H3",
+                remote_path="text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+                dest_rel="text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+                expected_bytes=KNOWN_SIZES["qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"],
+            ),
+            AssetSpec(
+                name="minimax_h3_video_vae_fp16.safetensors",
+                repo="Comfy-Org/MiniMax-H3",
+                remote_path="vae/minimax_h3_video_vae_fp16.safetensors",
+                dest_rel="vae/minimax_h3_video_vae_fp16.safetensors",
+                expected_bytes=KNOWN_SIZES["minimax_h3_video_vae_fp16.safetensors"],
+            ),
+            AssetSpec(
+                name="minimax_h3_audio_vae_fp32.safetensors",
+                repo="Comfy-Org/MiniMax-H3",
+                remote_path="vae/minimax_h3_audio_vae_fp32.safetensors",
+                dest_rel="vae/minimax_h3_audio_vae_fp32.safetensors",
+                expected_bytes=KNOWN_SIZES["minimax_h3_audio_vae_fp32.safetensors"],
+            ),
+        ]
+    )
+    return assets
 
 
 def is_present(asset: AssetSpec) -> bool:
@@ -81,7 +121,7 @@ def is_present(asset: AssetSpec) -> bool:
     if not p.is_file():
         return False
     size = p.stat().st_size
-    if asset.name == DEFAULT_MODEL_FILE or asset.repo == "Comfy-Org/MiniMax-H3":
+    if asset.name in KNOWN_SIZES or asset.repo == "Comfy-Org/MiniMax-H3":
         return size >= int(asset.expected_bytes * 0.98)
     return size > 10 * 1024 * 1024
 
@@ -307,7 +347,6 @@ def main() -> int:
     rep_thread = threading.Thread(target=reporter, daemon=True)
     rep_thread.start()
 
-    # Sequential download keeps peak disk usage (staging + xet cache) minimal
     results = [download_one(a, state_map, error_map, lock) for a in assets]
 
     stop_event.set()
@@ -340,7 +379,7 @@ def main() -> int:
         )
 
     err_msg = (
-        f"Download fehlgeschlagen ({first_err}). Genügend Disk-Platz (120 GB)?"
+        f"Download fehlgeschlagen ({first_err}). Genügend Disk-Platz?"
         if first_err
         else "Einige Dateien konnten nicht geladen werden."
     )

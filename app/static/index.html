@@ -557,8 +557,10 @@
       <div class="field">
         <label for="modelSelect">Modell</label>
         <select id="modelSelect">
-          <option value="10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors">10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors</option>
+          <option value="10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors">10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors — Hybrid / FL2VA · pixelgenaues Startbild</option>
+          <option value="10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors">10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors — Ref2VA · Referenz &amp; Kamerabewegung</option>
         </select>
+        <div id="modelHint" style="font-size:11px;color:var(--muted);margin-top:4px;">Hybrid/FL2VA: exakter erster Frame aus Startbild · Ref2VA: freiere Referenz-/Kamerabewegung</div>
       </div>
 
       <div class="row-2 field">
@@ -838,7 +840,7 @@
       } catch (_) {}
     }
 
-    function setSelectOptions(selectEl, options, preferred) {
+    function setSelectOptions(selectEl, options, preferred, labelsMap = null) {
       if (!Array.isArray(options)) return;
       if (!options.length) {
         selectEl.innerHTML = '<option value="">(keine Modelle gefunden)</option>';
@@ -849,12 +851,25 @@
       options.forEach((opt) => {
         const o = document.createElement("option");
         o.value = opt;
-        o.textContent = opt;
+        const hint = labelsMap && labelsMap[opt] ? ` — ${labelsMap[opt]}` : "";
+        o.textContent = `${opt}${hint}`;
         selectEl.appendChild(o);
       });
       if (options.includes(prevVal)) selectEl.value = prevVal;
       else if (preferred && options.includes(preferred)) selectEl.value = preferred;
     }
+
+    function updateModelHint() {
+      const val = ($("modelSelect").value || "").toLowerCase();
+      if (val.includes("hybrid") || val.includes("fl2va")) {
+        $("modelHint").textContent = "Aktiv: Hybrid/FL2VA — übernimmt das Startbild pixelgenau als ersten Frame (klassisches I2V / First-Last-Frame).";
+      } else if (val.includes("ref2va") || val.includes("orthfix")) {
+        $("modelHint").textContent = "Aktiv: Ref2VA — optimiert für freiere Kamerabewegung und Referenz-Dynamik.";
+      } else {
+        $("modelHint").textContent = "Hybrid/FL2VA: exakter erster Frame aus Startbild · Ref2VA: freiere Referenz-/Kamerabewegung";
+      }
+    }
+    $("modelSelect").addEventListener("change", updateModelHint);
 
     function updateStatusUI(data) {
       if (!state.bootEpoch && data.boot_epoch) {
@@ -909,7 +924,8 @@
       }
 
       if (comfy.ready) {
-        setSelectOptions($("modelSelect"), comfy.models, comfy.default_model);
+        setSelectOptions($("modelSelect"), comfy.models, comfy.default_model, comfy.model_hints || null);
+        updateModelHint();
         setSelectOptions($("samplerSelect"), comfy.samplers, "euler");
         setSelectOptions($("schedulerSelect"), comfy.schedulers, "simple");
       }
@@ -945,7 +961,10 @@
       $("audioPrompt").value = job.audio_prompt || "";
       $("negativePrompt").value = job.negative_prompt || "";
       if (job.negative_prompt) $("negDetails").open = true;
-      if (job.model) $("modelSelect").value = job.model;
+      if (job.model && Array.from($("modelSelect").options).some((o) => o.value === job.model)) {
+        $("modelSelect").value = job.model;
+        updateModelHint();
+      }
       state.mode = job.mode === "final" ? "final" : "draft";
       setSegmentedValue("modeSeg", state.mode);
       state.resolution = job.resolution === "720p" ? "720p" : "480p";

@@ -3,16 +3,28 @@
 from __future__ import annotations
 
 import math
+import os
 import random
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
-DEFAULT_MODEL = "10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors"
+DEFAULT_HYBRID_MODEL = "10Eros_Max_8stepTurbo_v1.0_hybrid-int8_HQ.safetensors"
+DEFAULT_REF2VA_MODEL = "10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors"
+DEFAULT_MODEL = os.environ.get("DEFAULT_MODEL_FILE", "").strip() or DEFAULT_HYBRID_MODEL
 DEFAULT_TEXT_ENCODER = "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"
 DEFAULT_VIDEO_VAE = "minimax_h3_video_vae_fp16.safetensors"
 DEFAULT_AUDIO_VAE = "minimax_h3_audio_vae_fp32.safetensors"
+
+
+def model_hint(name: str) -> str:
+    low = name.lower()
+    if "hybrid" in low or "fl2va" in low:
+        return "Hybrid / FL2VA · pixelgenaues Startbild"
+    if "ref2va" in low or "orthfix" in low:
+        return "Ref2VA · Referenz & Kamerabewegung"
+    return ""
 
 REQUIRED_NODES = (
     "UNETLoader",
@@ -224,12 +236,26 @@ class ComfyDiscovery:
         if not audio_vaes:
             missing_models.append("Audio-VAE (vae/)")
 
+        if not models:
+            default_model = None
+        else:
+            env_default = os.environ.get("DEFAULT_MODEL_FILE", "").strip()
+            if env_default and env_default in models:
+                default_model = env_default
+            elif DEFAULT_HYBRID_MODEL in models:
+                default_model = DEFAULT_HYBRID_MODEL
+            elif any("hybrid" in m.lower() or "fl2va" in m.lower() for m in models):
+                default_model = _pick_preferred(models, DEFAULT_HYBRID_MODEL, ("10eros", "hybrid"))
+            else:
+                default_model = _pick_preferred(models, DEFAULT_REF2VA_MODEL, ("10eros", "orthfix"))
+
         return {
             "ready": self.ready,
             "models_ready": len(missing_models) == 0,
             "missing_models": missing_models,
             "models": models,
-            "default_model": _pick_preferred(models, DEFAULT_MODEL, ("10eros", "orthfix")) if models else None,
+            "model_hints": {m: model_hint(m) for m in models},
+            "default_model": default_model,
             "text_encoders": encoders,
             "default_text_encoder": _pick_preferred(encoders, DEFAULT_TEXT_ENCODER, ("qwen3vl", "minimax")) if encoders else None,
             "clip_type": _pick_preferred(clip_types, "minimax", ("minimax",)),
@@ -383,6 +409,7 @@ class ComfyDiscovery:
         resolved_meta = {
             "job_id": job_id,
             "model": model_name,
+            "model_role": "hybrid" if ("hybrid" in model_name.lower() or "fl2va" in model_name.lower()) else "ref2va",
             "clip": clip_name,
             "video_vae": video_vae,
             "audio_vae": audio_vae,
