@@ -1,4 +1,4 @@
-"""Fast, resumable, atomic Hugging Face model downloader with live JSON status."""
+"""Fast, resumable, sequential atomic Hugging Face model downloader with live JSON status."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import subprocess
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,6 +16,9 @@ WORKSPACE = Path(os.environ.get("WORKSPACE", "/workspace"))
 COMFY_DIR = Path(os.environ.get("COMFY_DIR", str(WORKSPACE / "ComfyUI")))
 MODELS_DIR = COMFY_DIR / "models"
 STAGE_ROOT = MODELS_DIR / ".downloads"
+HF_CACHE_DIR = WORKSPACE / ".cache" / "huggingface"
+HF_XET_DIR = HF_CACHE_DIR / "xet"
+TMP_WORK_DIR = WORKSPACE / ".tmp"
 STATUS_FILE = Path(os.environ.get("DOWNLOAD_STATUS_FILE", "/tmp/download_status.json"))
 
 DEFAULT_MODEL_FILE = "10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors"
@@ -97,6 +99,13 @@ def dir_bytes(path: Path) -> int:
     return total
 
 
+def get_free_bytes(path: Path) -> int:
+    try:
+        return shutil.disk_usage(path).free
+    except OSError:
+        return 0
+
+
 def atomic_write_status(payload: dict) -> None:
     STATUS_FILE.parent.mkdir(parents=True, exist_ok=True)
     tmp = STATUS_FILE.with_suffix(".json.tmp")
@@ -112,7 +121,27 @@ def find_hf_cli() -> str:
     return "hf"
 
 
-def download_one(asset: AssetSpec, state_map: dict[str, str], lock: threading.Lock) -> bool:
+def cleanup_caches() -> None:
+    shutil.rmtree(HF_XET_DIR, ignore_errors=True)
+    shutil.rmtree(STAGE_ROOT, ignore_errors=True)
+    HF_XET_DIR.mkdir(parents=True, exist_ok=True)
+    STAGE_ROOT.mkdir(parents=True, exist_ok=True)
+
+
+def extract_error_line(stderr_text: str) -> str:
+    lines = [ln.strip() for ln in stderr_text.splitlines() if ln.strip()]
+    for ln in reversed(lines):
+        if any(k in ln for k in ("Error", "error", "Exception", "RuntimeError", "No space")):
+            return ln[:240]
+    return lines[-1][:240] if lines else "Unbekannter Download-Fehler"
+
+
+def download_one(
+    asset: AssetSpec,
+    state_map: dict[str, str],
+    error_map: dict[str, str],
+    lock: threading.Lock,
+) -> bool:
     if is_present(asset):
         with lock:
             state_map[asset.name] = "done"
@@ -120,16 +149,24 @@ def download_one(asset: AssetSpec, state_map: dict[str, str], lock: threading.Lo
 
     asset.final_path.parent.mkdir(parents=True, exist_ok=True)
     asset.stage_dir.mkdir(parents=True, exist_ok=True)
+    HF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    HF_XET_DIR.mkdir(parents=True, exist_ok=True)
+    TMP_WORK_DIR.mkdir(parents=True, exist_ok=True)
 
     with lock:
         state_map[asset.name] = "downloading"
+        error_map.pop(asset.name, None)
 
     hf_bin = find_hf_cli()
     env = os.environ.copy()
-    env.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
-    env.setdefault("HF_XET_HIGH_PERFORMANCE", "1")
-    env.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "1")
+    env["HF_HOME"] = str(HF_CACHE_DIR)
+    env["HF_XET_CACHE"] = str(HF_XET_DIR)
+    env["TMPDIR"] = str(TMP_WORK_DIR)
+    env["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    env["HF_XET_HIGH_PERFORMANCE"] = "1"
+    env["HF_HUB_ENABLE_HF_TRANSFER"] = "1"
 
+    last_err = ""
     for attempt in range(1, 4):
         print(f"[download] ({attempt}/3) {asset.repo} -> {asset.remote_path}", flush=True)
         try:
@@ -141,10 +178,14 @@ def download_one(asset: AssetSpec, state_map: dict[str, str], lock: threading.Lo
                 "--local-dir",
                 str(asset.stage_dir),
             ]
-            proc = subprocess.run(cmd, env=env, check=False)
+            proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+            if proc.stdout:
+                print(proc.stdout.strip(), flush=True)
+            if proc.stderr:
+                print(proc.stderr.strip(), file=sys.stderr, flush=True)
+
             staged = asset.stage_dir / asset.remote_path
             if not staged.is_file():
-                # Fallback search by basename inside stage_dir
                 matches = [
                     p
                     for p in asset.stage_dir.rglob(Path(asset.remote_path).name)
@@ -154,16 +195,30 @@ def download_one(asset: AssetSpec, state_map: dict[str, str], lock: threading.Lo
 
             if proc.returncode == 0 and staged.is_file() and staged.stat().st_size > 0:
                 os.replace(staged, asset.final_path)
+                cleanup_caches()
                 with lock:
                     state_map[asset.name] = "done"
+                    error_map.pop(asset.name, None)
                 print(f"[download] OK: {asset.final_path}", flush=True)
                 return True
+
+            last_err = extract_error_line(proc.stderr or proc.stdout or f"exit={proc.returncode}")
+            with lock:
+                error_map[asset.name] = last_err
+            if "No space left on device" in last_err:
+                cleanup_caches()
+                break
         except Exception as exc:
+            last_err = str(exc)[:240]
+            with lock:
+                error_map[asset.name] = last_err
             print(f"[download] Error for {asset.name}: {exc}", flush=True)
         time.sleep(2 * attempt)
 
     with lock:
         state_map[asset.name] = "error"
+        if last_err:
+            error_map[asset.name] = last_err
     return False
 
 
@@ -172,12 +227,25 @@ def main() -> int:
         raise RuntimeError(f"Workspace directory {WORKSPACE} does not exist.")
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     STAGE_ROOT.mkdir(parents=True, exist_ok=True)
+    HF_XET_DIR.mkdir(parents=True, exist_ok=True)
+    TMP_WORK_DIR.mkdir(parents=True, exist_ok=True)
 
     assets = build_assets()
     total_expected = sum(a.expected_bytes for a in assets)
+    already_bytes = sum(a.final_path.stat().st_size if is_present(a) else 0 for a in assets)
+    remaining_needed = max(0, total_expected - already_bytes)
+    free_b = get_free_bytes(WORKSPACE)
+    if free_b < remaining_needed + 5 * (1024**3):
+        print(
+            f"[download] WARNING: Only {free_b / (1024**3):.1f} GiB free on {WORKSPACE}, "
+            f"need ~{(remaining_needed + 5 * (1024**3)) / (1024**3):.1f} GiB!",
+            flush=True,
+        )
+
     state_map: dict[str, str] = {
         a.name: ("done" if is_present(a) else "pending") for a in assets
     }
+    error_map: dict[str, str] = {}
     lock = threading.Lock()
     stop_event = threading.Event()
     start_ts = time.time()
@@ -187,27 +255,26 @@ def main() -> int:
 
     def reporter() -> None:
         while not stop_event.is_set():
-            repo_stage_sizes: dict[str, int] = {}
             files_info = []
             total_downloaded = 0
+            stage_bytes = dir_bytes(STAGE_ROOT) + dir_bytes(HF_XET_DIR)
             for a in assets:
-                if a.final_path.is_file():
-                    done_b = a.final_path.stat().st_size
-                    f_bytes = min(done_b, a.expected_bytes)
-                else:
-                    if a.repo not in repo_stage_sizes:
-                        repo_stage_sizes[a.repo] = dir_bytes(a.stage_dir)
-                    # Attribute staged bytes once per repo to first active asset of that repo
-                    f_bytes = min(repo_stage_sizes[a.repo], a.expected_bytes)
-                    repo_stage_sizes[a.repo] = max(0, repo_stage_sizes[a.repo] - f_bytes)
-                total_downloaded += f_bytes
                 with lock:
                     st = state_map.get(a.name, "pending")
+                    err = error_map.get(a.name)
+                if a.final_path.is_file():
+                    f_bytes = min(a.final_path.stat().st_size, a.expected_bytes)
+                elif st == "downloading":
+                    f_bytes = min(stage_bytes, a.expected_bytes)
+                else:
+                    f_bytes = 0
+                total_downloaded += f_bytes
                 files_info.append(
                     {
                         "name": a.name,
                         "repo": a.repo,
                         "state": st,
+                        "error": err,
                         "downloaded_bytes": f_bytes,
                         "expected_bytes": a.expected_bytes,
                         "percent": round(min(100.0, (f_bytes / max(1, a.expected_bytes)) * 100.0), 1),
@@ -221,11 +288,7 @@ def main() -> int:
             eta_s = int(remaining_b / speed_bps) if speed_bps > 1024 else None
             pct = round(min(100.0, (total_downloaded / max(1, total_expected)) * 100.0), 1)
             active = [f["name"] for f in files_info if f["state"] == "downloading"]
-            msg = (
-                f"Lade {len(active)} Datei(en): {', '.join(active)}"
-                if active
-                else "Modell-Download läuft..."
-            )
+            msg = f"Lade {active[0]}..." if active else "Modell-Download läuft..."
             atomic_write_status(
                 {
                     "state": "downloading",
@@ -234,6 +297,7 @@ def main() -> int:
                     "percent": pct,
                     "speed_mb_s": round(speed_bps / (1024 * 1024), 1),
                     "eta_seconds": eta_s,
+                    "free_bytes": get_free_bytes(WORKSPACE),
                     "files": files_info,
                     "message": msg,
                 }
@@ -243,11 +307,8 @@ def main() -> int:
     rep_thread = threading.Thread(target=reporter, daemon=True)
     rep_thread.start()
 
-    results: list[bool] = []
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = [pool.submit(download_one, a, state_map, lock) for a in assets]
-        for fut in as_completed(futures):
-            results.append(fut.result())
+    # Sequential download keeps peak disk usage (staging + xet cache) minimal
+    results = [download_one(a, state_map, error_map, lock) for a in assets]
 
     stop_event.set()
     rep_thread.join(timeout=2)
@@ -255,23 +316,34 @@ def main() -> int:
     all_ok = all(results) and all(is_present(a) for a in assets)
     if all_ok:
         shutil.rmtree(STAGE_ROOT, ignore_errors=True)
+        shutil.rmtree(HF_XET_DIR, ignore_errors=True)
 
     final_files = []
     final_total = 0
+    first_err = None
     for a in assets:
         sz = a.final_path.stat().st_size if a.final_path.is_file() else 0
         final_total += sz
+        err = error_map.get(a.name)
+        if err and not first_err:
+            first_err = err
         final_files.append(
             {
                 "name": a.name,
                 "repo": a.repo,
                 "state": "done" if is_present(a) else "error",
+                "error": err,
                 "downloaded_bytes": sz,
                 "expected_bytes": a.expected_bytes,
                 "percent": 100.0 if is_present(a) else 0.0,
             }
         )
 
+    err_msg = (
+        f"Download fehlgeschlagen ({first_err}). Genügend Disk-Platz (120 GB)?"
+        if first_err
+        else "Einige Dateien konnten nicht geladen werden."
+    )
     atomic_write_status(
         {
             "state": "done" if all_ok else "error",
@@ -280,8 +352,9 @@ def main() -> int:
             "percent": 100.0 if all_ok else round((final_total / max(1, total_expected)) * 100.0, 1),
             "speed_mb_s": 0.0,
             "eta_seconds": 0 if all_ok else None,
+            "free_bytes": get_free_bytes(WORKSPACE),
             "files": final_files,
-            "message": "Alle Modelle bereit." if all_ok else "Einige Dateien konnten nicht geladen werden.",
+            "message": "Alle Modelle bereit." if all_ok else err_msg,
         }
     )
     return 0 if all_ok else 1

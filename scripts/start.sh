@@ -12,8 +12,18 @@ SKIP_DOWNLOAD="${SKIP_DOWNLOAD:-false}"
 MODEL_FILE="${MODEL_FILE:-10Eros_Max_8stepTurbo_v1.0_ref2va_orthfix_int8.safetensors}"
 COMFY_ARGS="${COMFY_ARGS:-}"
 
-mkdir -p "$WS"
+mkdir -p "$WS" "$WS/.cache/huggingface/xet" "$WS/.tmp"
 date +%s > /tmp/pod_start_epoch
+
+export HF_HOME="$WS/.cache/huggingface"
+export HF_XET_CACHE="$WS/.cache/huggingface/xet"
+export TMPDIR="$WS/.tmp"
+export HF_HUB_DISABLE_TELEMETRY=1
+export HF_XET_HIGH_PERFORMANCE=1
+export HF_HUB_ENABLE_HF_TRANSFER=1
+
+echo "[start] Disk space check:"
+df -h "$WS" / || true
 
 if [[ -n "${PUBLIC_KEY:-}" ]]; then
   mkdir -p ~/.ssh && chmod 700 ~/.ssh
@@ -53,11 +63,11 @@ fi
 
 if [[ "${SKIP_DOWNLOAD,,}" == "true" || "$SKIP_DOWNLOAD" == "1" ]]; then
   cat > /tmp/download_status.json <<'JSON'
-{"state":"done","total_bytes":0,"downloaded_bytes":0,"percent":100.0,"speed_mb_s":0.0,"eta_seconds":0,"files":[],"message":"SKIP_DOWNLOAD=true"}
+{"state":"done","total_bytes":0,"downloaded_bytes":0,"percent":100.0,"speed_mb_s":0.0,"eta_seconds":0,"free_bytes":null,"files":[],"message":"SKIP_DOWNLOAD=true"}
 JSON
 else
   cat > /tmp/download_status.json <<'JSON'
-{"state":"downloading","total_bytes":41697581487,"downloaded_bytes":0,"percent":0.0,"speed_mb_s":0.0,"eta_seconds":null,"files":[],"message":"Initialisiere Modell-Download..."}
+{"state":"downloading","total_bytes":41697581487,"downloaded_bytes":0,"percent":0.0,"speed_mb_s":0.0,"eta_seconds":null,"free_bytes":null,"files":[],"message":"Initialisiere Modell-Download..."}
 JSON
 fi
 
@@ -74,9 +84,6 @@ echo "[start] Starting Simple Web-UI on port 8080"
 )
 
 if [[ "${SKIP_DOWNLOAD,,}" != "true" && "$SKIP_DOWNLOAD" != "1" ]]; then
-  export HF_HUB_DISABLE_TELEMETRY=1
-  export HF_XET_HIGH_PERFORMANCE=1
-  export HF_HUB_ENABLE_HF_TRANSFER=1
   export WORKSPACE="$WS"
   export MODEL_FILE="$MODEL_FILE"
   export DOWNLOAD_STATUS_FILE="/tmp/download_status.json"

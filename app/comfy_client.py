@@ -187,11 +187,13 @@ class ComfyDiscovery:
         if not self.object_info:
             return {
                 "ready": False,
-                "models": [DEFAULT_MODEL],
-                "default_model": DEFAULT_MODEL,
-                "text_encoders": [DEFAULT_TEXT_ENCODER],
-                "video_vaes": [DEFAULT_VIDEO_VAE],
-                "audio_vaes": [DEFAULT_AUDIO_VAE],
+                "models_ready": False,
+                "missing_models": [],
+                "models": [],
+                "default_model": None,
+                "text_encoders": [],
+                "video_vaes": [],
+                "audio_vaes": [],
                 "samplers": ["euler", "lcm", "res_multistep", "er_sde"],
                 "schedulers": ["simple", "sgm_uniform", "beta"],
             }
@@ -212,17 +214,29 @@ class ComfyDiscovery:
         video_vaes = [v for v in vaes if "audio" not in v.lower()]
         audio_vaes = [v for v in vaes if "audio" in v.lower()]
 
+        missing_models: list[str] = []
+        if not models:
+            missing_models.append("Diffusion-Modell (diffusion_models/)")
+        if not encoders:
+            missing_models.append("Text-Encoder (text_encoders/)")
+        if not video_vaes:
+            missing_models.append("Video-VAE (vae/)")
+        if not audio_vaes:
+            missing_models.append("Audio-VAE (vae/)")
+
         return {
             "ready": self.ready,
-            "models": models or [DEFAULT_MODEL],
-            "default_model": _pick_preferred(models, DEFAULT_MODEL, ("10eros", "orthfix")),
-            "text_encoders": encoders or [DEFAULT_TEXT_ENCODER],
-            "default_text_encoder": _pick_preferred(encoders, DEFAULT_TEXT_ENCODER, ("qwen3vl", "minimax")),
+            "models_ready": len(missing_models) == 0,
+            "missing_models": missing_models,
+            "models": models,
+            "default_model": _pick_preferred(models, DEFAULT_MODEL, ("10eros", "orthfix")) if models else None,
+            "text_encoders": encoders,
+            "default_text_encoder": _pick_preferred(encoders, DEFAULT_TEXT_ENCODER, ("qwen3vl", "minimax")) if encoders else None,
             "clip_type": _pick_preferred(clip_types, "minimax", ("minimax",)),
-            "video_vaes": video_vaes or vaes or [DEFAULT_VIDEO_VAE],
-            "default_video_vae": _pick_preferred(vaes, DEFAULT_VIDEO_VAE, ("video_vae",)),
-            "audio_vaes": audio_vaes or vaes or [DEFAULT_AUDIO_VAE],
-            "default_audio_vae": _pick_preferred(vaes, DEFAULT_AUDIO_VAE, ("audio_vae",)),
+            "video_vaes": video_vaes,
+            "default_video_vae": _pick_preferred(video_vaes, DEFAULT_VIDEO_VAE, ("video_vae",)) if video_vaes else None,
+            "audio_vaes": audio_vaes,
+            "default_audio_vae": _pick_preferred(audio_vaes, DEFAULT_AUDIO_VAE, ("audio_vae",)) if audio_vaes else None,
             "samplers": samplers or ["euler", "lcm", "res_multistep"],
             "schedulers": schedulers or ["simple", "sgm_uniform", "beta"],
         }
@@ -255,6 +269,10 @@ class ComfyDiscovery:
             raise RuntimeError("ComfyUI ist noch nicht bereit (/object_info nicht geladen).")
 
         opts = self.options()
+        if not opts.get("models_ready"):
+            missing_txt = ", ".join(opts.get("missing_models") or ["unbekannt"])
+            raise RuntimeError(f"Erforderliche Modelle fehlen in ComfyUI: {missing_txt}. Bitte Pod-Logs und Disk-Platz (120 GB) prüfen.")
+
         model_name = params.model if params.model in opts["models"] else opts["default_model"]
         clip_name = opts["default_text_encoder"]
         clip_type = opts["clip_type"]

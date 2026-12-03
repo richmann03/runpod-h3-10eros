@@ -839,7 +839,11 @@
     }
 
     function setSelectOptions(selectEl, options, preferred) {
-      if (!Array.isArray(options) || !options.length) return;
+      if (!Array.isArray(options)) return;
+      if (!options.length) {
+        selectEl.innerHTML = '<option value="">(keine Modelle gefunden)</option>';
+        return;
+      }
       const prevVal = selectEl.value;
       selectEl.innerHTML = "";
       options.forEach((opt) => {
@@ -859,9 +863,11 @@
       const dl = data.download || {};
       const comfy = data.comfy || {};
       state.comfyReady = !!comfy.ready;
+      const modelsReady = comfy.models_ready !== false;
 
       if (dl.state === "downloading") {
         $("dlBanner").style.display = "block";
+        $("dlBanner").querySelector(".dl-card").style.borderColor = "rgba(245, 158, 11, 0.45)";
         $("dlMessage").textContent = dl.message || "Lade Modelle...";
         const eta = dl.eta_seconds != null ? ` · ETA ${formatDuration(dl.eta_seconds)}` : "";
         $("dlStats").textContent = `${formatBytes(dl.downloaded_bytes)} / ${formatBytes(dl.total_bytes)} (${dl.percent || 0}% · ${dl.speed_mb_s || 0} MB/s${eta})`;
@@ -869,9 +875,18 @@
         $("dlFiles").innerHTML = (dl.files || []).map((f) =>
           `<div class="dl-file-item"><span>${f.name}</span><strong>${f.state === "done" ? "✓" : (f.percent + "%")}</strong></div>`
         ).join("");
-      } else if (dl.state === "error") {
+      } else if (dl.state === "error" || (comfy.ready && !modelsReady)) {
         $("dlBanner").style.display = "block";
-        $("dlMessage").textContent = dl.message || "Download-Fehler";
+        $("dlBanner").querySelector(".dl-card").style.borderColor = "rgba(239, 68, 68, 0.65)";
+        const missingList = Array.isArray(comfy.missing_models) && comfy.missing_models.length
+          ? `Fehlend in ComfyUI: ${comfy.missing_models.join(", ")}`
+          : "";
+        $("dlMessage").textContent = [dl.message, missingList].filter(Boolean).join(" · ") || "Modell-Download unvollständig.";
+        $("dlStats").textContent = `${dl.percent || 0}%`;
+        $("dlFill").style.width = `${dl.percent || 0}%`;
+        $("dlFiles").innerHTML = (dl.files || []).map((f) =>
+          `<div class="dl-file-item"><span>${f.name}</span><strong>${f.state === "done" ? "✓" : (f.error ? "Fehler" : (f.percent + "%"))}</strong></div>`
+        ).join("");
       } else {
         $("dlBanner").style.display = "none";
       }
@@ -879,6 +894,9 @@
       if (state.generating || data.active_job) {
         $("statusDot").className = "dot warn";
         $("statusText").textContent = "Generiert Video...";
+      } else if (comfy.ready && !modelsReady) {
+        $("statusDot").className = "dot err";
+        $("statusText").textContent = "Modelle fehlen";
       } else if (comfy.ready) {
         $("statusDot").className = "dot ok";
         $("statusText").textContent = "Bereit";
@@ -895,7 +913,7 @@
         setSelectOptions($("samplerSelect"), comfy.samplers, "euler");
         setSelectOptions($("schedulerSelect"), comfy.schedulers, "simple");
       }
-      $("generateBtn").disabled = !comfy.ready || state.generating;
+      $("generateBtn").disabled = !comfy.ready || !modelsReady || state.generating;
     }
 
     async function pollStatus() {

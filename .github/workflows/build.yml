@@ -9,7 +9,7 @@ on:
       tag:
         description: Image tag to push (never use latest)
         required: false
-        default: v1.0
+        default: v1.1
 
 env:
   REGISTRY: ghcr.io
@@ -44,10 +44,10 @@ jobs:
       - name: Compute versioned image tags
         id: meta
         run: |
-          TAG="${{ inputs.tag || 'v1.0' }}"
+          TAG="${{ inputs.tag || 'v1.1' }}"
           if [ "${TAG}" = "latest" ]; then
-            echo "Refusing :latest tag; using v1.0 instead."
-            TAG="v1.0"
+            echo "Refusing :latest tag; using v1.1 instead."
+            TAG="v1.1"
           fi
           REPO_LOWER="$(echo "${{ env.IMAGE_NAME }}" | tr '[:upper:]' '[:lower:]')"
           SHA_SHORT="${GITHUB_SHA::7}"
