@@ -108,8 +108,11 @@ def _node_inputs(schema: dict[str, Any]) -> dict[str, Any]:
     return merged
 
 
+DYNAMIC_COMBO_TYPES = ("DYNAMIC_COMBO", "COMFY_DYNAMICCOMBO_V3")
+
+
 def _extract_combo_options(spec: Any) -> list[str]:
-    """Handle both classic ComfyUI [[opts], meta] and v3 ['COMBO', {'options': opts}] schemas."""
+    """Handle classic ComfyUI [[opts], meta], v3 COMBO, and DYNAMICCOMBO_V3 schemas."""
     if not isinstance(spec, (list, tuple)) or not spec:
         return []
     first = spec[0]
@@ -118,7 +121,7 @@ def _extract_combo_options(spec: Any) -> list[str]:
     if first == "COMBO" and len(spec) > 1 and isinstance(spec[1], dict):
         opts = spec[1].get("options", [])
         return [str(x) for x in opts]
-    if first == "DYNAMIC_COMBO" and len(spec) > 1 and isinstance(spec[1], dict):
+    if first in DYNAMIC_COMBO_TYPES and len(spec) > 1 and isinstance(spec[1], dict):
         opts = spec[1].get("options", [])
         out: list[str] = []
         for item in opts:
@@ -128,6 +131,24 @@ def _extract_combo_options(spec: Any) -> list[str]:
                 out.append(item)
         return out
     return []
+
+
+def _dynamic_combo_subinputs(spec: Any, selected_key: str) -> dict[str, Any]:
+    """Return merged required+optional sub-inputs for a selected DYNAMIC_COMBO / COMFY_DYNAMICCOMBO_V3 option."""
+    if not isinstance(spec, (list, tuple)) or len(spec) < 2:
+        return {}
+    if spec[0] not in DYNAMIC_COMBO_TYPES or not isinstance(spec[1], dict):
+        return {}
+    for item in spec[1].get("options", []):
+        if isinstance(item, dict) and str(item.get("key")) == str(selected_key):
+            sub_inp = item.get("inputs", {})
+            merged: dict[str, Any] = {}
+            for bucket in ("required", "optional"):
+                block = sub_inp.get(bucket)
+                if isinstance(block, dict):
+                    merged.update(block)
+            return merged
+    return {}
 
 
 def _pick_preferred(options: list[str], preferred: str, keywords: tuple[str, ...]) -> str:
@@ -272,6 +293,20 @@ class ComfyDiscovery:
         if not schema:
             raise ValueError(f"ComfyUI node '{class_type}' ist nicht in /object_info vorhanden.")
         allowed = _node_inputs(schema)
+        # Expand selected COMFY_DYNAMICCOMBO_V3 / DYNAMIC_COMBO sub-inputs iteratively
+        changed = True
+        while changed:
+            changed = False
+            for k, v in values.items():
+                if v is None or k not in allowed:
+                    continue
+                sub = _dynamic_combo_subinputs(allowed[k], str(v))
+                for sub_k, sub_spec in sub.items():
+                    dotted = f"{k}.{sub_k}"
+                    if dotted not in allowed:
+                        allowed[dotted] = sub_spec
+                        changed = True
+
         out: dict[str, Any] = {}
         for k, v in values.items():
             if v is None:
@@ -392,13 +427,26 @@ class ComfyDiscovery:
 
         save_video_schema = _node_inputs(self.object_info["SaveVideo"])
         sv_inputs: dict[str, Any] = {"video": ["16", 0], "filename_prefix": f"h3_{job_id}"}
-        if "format" in save_video_schema:
-            fmt_opts = _extract_combo_options(save_video_schema["format"])
-            if "mp4" in fmt_opts:
-                sv_inputs["format"] = "mp4"
-            elif "auto" in fmt_opts:
-                sv_inputs["format"] = "auto"
-        if "codec" in save_video_schema:
+        fmt_spec = save_video_schema.get("format")
+        if fmt_spec is not None:
+            fmt_opts = _extract_combo_options(fmt_spec)
+            fmt_choice = "mp4" if "mp4" in fmt_opts else ("auto" if "auto" in fmt_opts else (fmt_opts[0] if fmt_opts else None))
+            if fmt_choice:
+                sv_inputs["format"] = fmt_choice
+                if isinstance(fmt_spec, (list, tuple)) and fmt_spec[0] in DYNAMIC_COMBO_TYPES:
+                    fmt_sub = _dynamic_combo_subinputs(fmt_spec, fmt_choice)
+                    if "codec" in fmt_sub:
+                        codec_opts = _extract_combo_options(fmt_sub["codec"])
+                        codec_choice = "h264" if "h264" in codec_opts else ("auto" if "auto" in codec_opts else (codec_opts[0] if codec_opts else None))
+                        if codec_choice:
+                            sv_inputs["format.codec"] = codec_choice
+                elif "codec" in save_video_schema:
+                    codec_opts = _extract_combo_options(save_video_schema["codec"])
+                    if "h264" in codec_opts:
+                        sv_inputs["codec"] = "h264"
+                    elif "auto" in codec_opts:
+                        sv_inputs["codec"] = "auto"
+        elif "codec" in save_video_schema:
             codec_opts = _extract_combo_options(save_video_schema["codec"])
             if "h264" in codec_opts:
                 sv_inputs["codec"] = "h264"
